@@ -187,4 +187,5 @@ class RttStarPlanner():
                         goal_node = new_node
                         if limit:
                             break
+                        
         return goal_node, self._tree, n_iterations+1
