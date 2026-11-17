@@ -205,8 +205,34 @@ def compute_execution_elapsed_time():
     return execution_elapsed_time_dict
 
 
+def compute_optimality_gap(path="results/gap_results.csv"):
+    """
+    Optimality gap of the proposed method by number of UAVs, from the runs of
+    gap_experiment.py: (final - lower bound) / lower bound, with the planner
+    cost (gap_cost), the spatial length (gap_length) and the strict
+    straight-line bound of the length (gap_euclid_length).
+    Returns {n_vehicles: {metric: {"mean", "max"}, "runs"}}.
+    """
+    gaps = {}
+    with open(path, newline='') as f:
+        for row in csv.DictReader(f):
+            if row["status"] != "ok":
+                continue
+            n = int(row["n_vehicles"])
+            gaps.setdefault(n, {"gap_cost": [], "gap_length": [], "gap_euclid_length": []})
+            for metric in gaps[n]:
+                gaps[n][metric].append(float(row[metric]))
+
+    summary = {}
+    for n in sorted(gaps):
+        summary[n] = {"runs": len(gaps[n]["gap_cost"])}
+        for metric, values in gaps[n].items():
+            summary[n][metric] = {"mean": float(np.nanmean(values)), "max": float(np.nanmax(values))}
+    return summary
+
+
 if __name__ == "__main__":
-    
+
     print("=" * 80)
     print("Time between detections for number of vehicles.")
     print("=" * 80)
@@ -230,6 +256,17 @@ if __name__ == "__main__":
     print("=" * 80)
     t_execution = compute_execution_elapsed_time()
     print(f"{t_execution}")
+
+    import os
+    if os.path.exists("results/gap_results.csv"):
+        print("=" * 80)
+        print("Optimality gap (final - lower bound) / lower bound, by number of vehicles.")
+        print("=" * 80)
+        for n, s in compute_optimality_gap().items():
+            print(f"{n} UAVs ({s['runs']} runs): "
+                  f"cost mean {100 * s['gap_cost']['mean']:.1f} %, max {100 * s['gap_cost']['max']:.1f} % | "
+                  f"length mean {100 * s['gap_length']['mean']:.1f} %, max {100 * s['gap_length']['max']:.1f} % | "
+                  f"euclid length mean {100 * s['gap_euclid_length']['mean']:.1f} %, max {100 * s['gap_euclid_length']['max']:.1f} %")
 
         
         

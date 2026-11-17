@@ -1,4 +1,4 @@
-from .rtt_star_planner import RttStarPlanner, check_restrictions 
+from .rtt_star_planner import RttStarPlanner, check_restrictions, Node
 from .rtt_planner import RttPlanner
 import numpy as np
 from geometry_msgs.msg import Pose, Twist
@@ -28,6 +28,10 @@ class MultiRRTStarPlanner():
         self._delta_t = .5
 
         self.hungarian_planner = HungarianTasksPlanner()
+
+        # Optimality-gap information of the last call to choose_and_plan
+        # (see _first_assignment_bounds and _final_solution_cost).
+        self.last_gap_info = None
 
 
     def create_rrt_planner(
@@ -238,11 +242,13 @@ class MultiRRTStarPlanner():
         alg_type = RRTType.RRT_STAR.value
     ):
         dt = .5
-        
+
         remaining_starts = list(starts)
         remaining_goals = list(goals)
-        best_results = {} 
+        best_results = {}
         step = 1
+        self.last_gap_info = None
+        first_assignment_bounds = None
 
         while remaining_starts and remaining_goals:
             
@@ -284,6 +290,16 @@ class MultiRRTStarPlanner():
             print(f"costs: {costs}")
             agent_idx, goal_idx = self.hungarian_planner.plan(costs)
             print(f"Hungarian output: {agent_idx}, {goal_idx}")
+
+            if step == 1:
+                # No trajectory has been confirmed yet: the assignment only
+                # considers the static obstacles (no interaction between UAVs).
+                first_assignment_bounds = self._first_assignment_bounds(
+                    remaining_starts, remaining_goals,
+                    agent_idx, goal_idx,
+                    current_results, obstacles, spatial_tol
+                )
+
             best_cost = .0
             best_key = None
 
@@ -324,8 +340,119 @@ class MultiRRTStarPlanner():
             remaining_goals  = [g for g in remaining_goals  if g[0] != goal_name]
             step += 1
 
+        if first_assignment_bounds is not None:
+            self.last_gap_info = {
+                **first_assignment_bounds,
+                **self._final_solution_cost(best_results)
+            }
+
         return best_results
-    
+
+
+    @staticmethod
+    def _path_length(goal_node):
+        """Spatial length of the path from the start node to goal_node."""
+        length = .0
+        node = goal_node
+        while node is not None and node._parent is not None:
+            length += np.linalg.norm(node._position[:3] - node._parent._position[:3])
+            node = node._parent
+        return length
+
+
+    def _path_cost(self, goal_node):
+        """Cost of the path start -> goal_node, recomputed edge by edge with
+        the planner cost (prune_path does not update the cost of the nodes
+        that follow a pruned segment)."""
+        cost = .0
+        node = goal_node
+        while node is not None and node._parent is not None:
+            spatial = np.linalg.norm(node._position[:3] - node._parent._position[:3])
+            temporal = abs(node._position[3] - node._parent._position[3])
+            cost += self._space_coef * spatial + self._time_coef * temporal
+            node = node._parent
+        return cost
+
+
+    def _copy_path(self, goal_node):
+        """Copy of the path start -> goal_node, so it can be pruned without
+        modifying the nodes used by the planner."""
+        positions = []
+        node = goal_node
+        while node is not None:
+            positions.append(node._position.copy())
+            node = node._parent
+        positions.reverse()
+
+        copy_node = Node(positions[0])
+        for position in positions[1:]:
+            child = Node(position)
+            child.set_parent(copy_node, self._space_coef, self._time_coef)
+            copy_node = child
+        return copy_node
+
+
+    def _first_assignment_bounds(
+        self,
+        starts,
+        goals,
+        agent_idx,
+        goal_idx,
+        results,
+        obstacles,
+        spatial_tol
+    ):
+        """
+        Bounds computed from the first iteration, before any trajectory is
+        confirmed (i.e. ignoring the interactions between UAVs):
+          - lb_cost / lb_length: cost and spatial length of the optimal
+            assignment over the RRT* candidate trajectories, pruned in the
+            same way as the confirmed ones. Approximate lower bound, since
+            RRT* does not return the shortest path.
+          - lb_euclid_length: optimal assignment over the straight-line
+            distances minus the goal tolerance. Strict (but loose) lower
+            bound of the total spatial length.
+        """
+        lb_cost = .0
+        lb_length = .0
+        n_pairs = 0
+        for a, g in zip(agent_idx, goal_idx):
+            data = results.get(f"{starts[a][0]} -> {goals[g][0]}")
+            if data is None or data["goal_node"] is None:
+                continue
+            pruned = self.prune_path(self._copy_path(data["goal_node"]), obstacles)
+            lb_cost += self._path_cost(pruned)
+            lb_length += self._path_length(pruned)
+            n_pairs += 1
+
+        euclid = [
+            [max(np.linalg.norm(s[:3] - g[:3]) - spatial_tol, .0) for _, g in goals]
+            for _, s in starts
+        ]
+        rows, cols = self.hungarian_planner.plan(euclid)
+        lb_euclid_length = float(sum(euclid[r][c] for r, c in zip(rows, cols)))
+
+        return {
+            "n_pairs_first": n_pairs,
+            "lb_cost": float(lb_cost),
+            "lb_length": float(lb_length),
+            "lb_euclid_length": lb_euclid_length
+        }
+
+
+    def _final_solution_cost(self, best_results):
+        """Cost and spatial length of the confirmed (pruned) trajectories."""
+        final_cost = .0
+        final_length = .0
+        for data in best_results.values():
+            final_cost += self._path_cost(data["goal_node"])
+            final_length += self._path_length(data["goal_node"])
+        return {
+            "n_pairs_final": len(best_results),
+            "final_cost": float(final_cost),
+            "final_length": float(final_length)
+        }
+
 
     def prune_path(self, goal_node, obstacles):
         if goal_node is None or goal_node._parent is None or goal_node._parent._parent is None:
