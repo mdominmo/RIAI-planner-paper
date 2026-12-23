@@ -20,7 +20,7 @@ ASSETS="$(cd ../gz_assets && pwd)"
 export PX4_GZ_WORLD="riai_planner_paper_world"
 
 GZ_ENV_ARGS=(-e GZ_IP=127.0.0.1)
-[[ -n "${GZ_PARTITION:-}" ]] && GZ_ENV_ARGS+=(-e GZ_PARTITION)
+GZ_ENV_ARGS+=(-e GZ_PARTITION="${GZ_PARTITION:-riai}")
 
 HEADLESS_ARGS=()
 DISPLAY_ARGS=()

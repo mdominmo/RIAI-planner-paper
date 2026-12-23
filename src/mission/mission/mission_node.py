@@ -290,7 +290,8 @@ class MissionNode(Node):
                 smoothing=.0,
                 degree=3,
                 periodic=False,
-                speed=self.avg_speed)
+                speed=self.avg_speed,
+                yaws=trajectory[2])
             
             trajectory[0] = [s["pose"] for s in smooth_poses]
             trajectory[1] = [s["vel"] for s in smooth_poses]

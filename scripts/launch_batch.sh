@@ -1,12 +1,13 @@
 #!/bin/bash
 set -e
 cd "$(dirname "${BASH_SOURCE[0]}")"
+mkdir -p results
 RIAI_IMAGE="${RIAI_IMAGE:-riai-planner-paper}"
 MISSION_CONTAINER="riai_mission"
 SIM_CONTAINERS="riai_sim riai_gz_bridge"
 
 GZ_ENV_ARGS=(-e GZ_IP=127.0.0.1)
-[[ -n "${GZ_PARTITION:-}" ]] && GZ_ENV_ARGS+=(-e GZ_PARTITION)
+GZ_ENV_ARGS+=(-e GZ_PARTITION="${GZ_PARTITION:-riai}")
 
 cleanup() {
     echo "CTRL+C detected. Killing launch and all child processes..."
@@ -17,6 +18,11 @@ cleanup() {
     exit 1
 }
 trap cleanup SIGINT SIGTERM
+
+mission_running() {
+    docker exec --user "$(id -u):$(id -g)" -e HOME=/tmp $MISSION_CONTAINER \
+        bash -c "source /ros2_ws/install/setup.bash && ros2 node list" 2>/dev/null | grep -q "/mission_1"
+}
 
 kill_simulator() {
     echo "Killing simulator..."
@@ -111,11 +117,27 @@ for vehicles in "${NUM_VEHICLES[@]}"; do
                                 num_vehicles:=${vehicles} plan_type:=${plan} spatial_tol:=${spatial_tol} \
                                 mission_radius:=${MISSION_RADIUS[1]} mission_height:=${MISSION_HEIGHT[1]}" > /dev/null
                         sleep 2
+                        started=false
+                        for ((i = 0; i < 60; i++)); do
+                            if mission_running; then
+                                started=true
+                                break
+                            fi
+                            sleep 2
+                        done
+                        if [ $started == false ]; then
+                            echo "Mission node did not start."
+                        fi
                         elapsed=0
                         timeout_seconds=$((MAX_MINUTES * 60))
-                        while [ $elapsed -lt $timeout_seconds ]; do
-                            if ! docker exec --user "$(id -u):$(id -g)" -e HOME=/tmp $MISSION_CONTAINER \
-                                bash -c "source /ros2_ws/install/setup.bash && ros2 node list" 2>/dev/null | grep -q "/mission_1"; then
+                        misses=0
+                        while [ $started == true ] && [ $elapsed -lt $timeout_seconds ]; do
+                            if mission_running; then
+                                misses=0
+                            else
+                                misses=$((misses + 1))
+                            fi
+                            if [ $misses -ge 10 ]; then
                                 echo "Mission node finished successfully!"
                                 success=true
                                 break
