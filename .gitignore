@@ -11,3 +11,5 @@
 *.csv
 **/csv
 plt
+images/
+scripts/results/
