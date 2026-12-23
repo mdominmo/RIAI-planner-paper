@@ -4,3 +4,6 @@
 [submodule "src/px4-gz-positioning"]
 	path = src/px4-gz-positioning
 	url = https://github.com/mdominmo/px4-gz-positioning.git
+[submodule "px4-sitl-docker-sim"]
+	path = px4-sitl-docker-sim
+	url = https://github.com/mdominmo/px4-sitl-docker-sim.git

@@ -148,6 +148,11 @@ class MissionNode(Node):
             targets_poses.append(pose)
             tasks_ids.append(task_id)
 
+        if len(tasks_ids) > self.num_vehicles:
+            selected = sorted(range(len(tasks_ids)), key=lambda k: tasks_ids[k], reverse=True)[:self.num_vehicles]
+            targets_poses = [targets_poses[k] for k in selected]
+            tasks_ids = [tasks_ids[k] for k in selected]
+
         if not targets_poses:
             self.get_logger().warn("No tasks detected during perception: landing.")
             future = self.multi_offboard_controller.land_all()

@@ -1,31 +1,19 @@
 #!/bin/bash
 set -e
 cd "$(dirname "${BASH_SOURCE[0]}")"
-source ../install/setup.bash
+RIAI_IMAGE="${RIAI_IMAGE:-riai-planner-paper}"
+MISSION_CONTAINER="riai_mission"
+SIM_CONTAINERS="riai_sim riai_gz_bridge"
+
+GZ_ENV_ARGS=(-e GZ_IP=127.0.0.1)
+[[ -n "${GZ_PARTITION:-}" ]] && GZ_ENV_ARGS+=(-e GZ_PARTITION)
 
 cleanup() {
     echo "CTRL+C detected. Killing launch and all child processes..."
-    if [[ -n "$LAUNCH_PID" ]]; then
-        pkill -9 -P $LAUNCH_PID 2>/dev/null || true
-        kill -9 $LAUNCH_PID 2>/dev/null || true
-    fi
+    docker rm -f $MISSION_CONTAINER $SIM_CONTAINERS > /dev/null 2>&1 || true
     if [[ -n "$SIMULATOR_PID" ]]; then
-        # Enviar 'q' al simulador para que haga su propia limpieza
-        echo "q" > /proc/$SIMULATOR_PID/fd/0 2>/dev/null || true
-        sleep 2
         kill -9 $SIMULATOR_PID 2>/dev/null || true
     fi
-    pkill -9 -f "px4_gz_positioning_node" 2>/dev/null || true
-    pkill -9 -f "tracking_node" 2>/dev/null || true
-    pkill -9 -f "mission_node" 2>/dev/null || true
-    pkill -9 -f "aruco_detector_node" 2>/dev/null || true
-    pkill -9 -f "fusion_node" 2>/dev/null || true
-    pkill -9 -f "gz sim" 2>/dev/null || true
-    pkill -9 -f "MicroXRCEAgent" 2>/dev/null || true
-    pkill -9 -f "px4" 2>/dev/null || true
-    pkill -9 -f "launch_simulato" 2>/dev/null || true 
-    pkill -9 -f "image_bridge" 2>/dev/null || true 
-    pkill -9 -f "ros2" 2>/dev/null || true 
     exit 1
 }
 trap cleanup SIGINT SIGTERM
@@ -37,11 +25,7 @@ kill_simulator() {
         sleep 2
         kill -9 $SIMULATOR_PID 2>/dev/null || true
     fi
-    # Matar procesos del simulador
-    pkill -9 -f "gz sim" 2>/dev/null || true
-    pkill -9 -f "MicroXRCEAgent" 2>/dev/null || true
-    pkill -9 -f "px4" 2>/dev/null || true
-    pkill -9 -f "ros_gz_image" 2>/dev/null || true
+    docker rm -f $SIM_CONTAINERS > /dev/null 2>&1 || true
 }
 
 wait_for_simulator() {
@@ -51,7 +35,7 @@ wait_for_simulator() {
     
     sleep 30
     while [ $elapsed -lt $max_wait ]; do
-        if pgrep -f "gz sim" > /dev/null && pgrep -f "MicroXRCEAgent" > /dev/null; then
+        if docker ps --format '{{.Names}}' | grep -q "^riai_gz_bridge$"; then
             echo "Simulator ready!"
             return 0
         fi
@@ -65,8 +49,8 @@ wait_for_simulator() {
 
 # Simulation parameters
 #_______________________________________________________________
-PLAN_TYPE=("1" "2" "3") # RRT RRT* RRT-HUNGARIAN RANDOM
-NUM_VEHICLES=("5" "6" "7" "8")
+PLAN_TYPE=(${PLANS:-1 2 3}) # RRT RRT* RRT-HUNGARIAN RANDOM
+NUM_VEHICLES=(${VEHICLES:-1 2 3 4 5 6 7})
 N_POINTS=500
 MISSION_FRAME="[108.28299713134766,-94.181564331054688,15.0]"
 MISSION_RADIUS=("4.0" "15.0" "6.0")
@@ -76,13 +60,13 @@ N_STEPS=("2000 3000")
 SPACE_COEF=(".5" ".8" "1.0")
 TIME_COEF=(".5" ".2" ".0")
 AVG_SPEED=("1.0" "2.0")
-SPATIAL_TOL=("1.5")
+SPATIAL_TOL=("1.0")
 TIME_TOL=("100")
 CYLINDER_HEIGHT=3.0
 CYLINDER_RADIUS=1.2
 MAX_ATTEMPS=5
 MAX_MINUTES=120
-NUM_SIMULATIONS=5
+NUM_SIMULATIONS=${RUNS:-40}
 #_______________________________________________________________
 
 DRY_EXECUTION=false
@@ -118,18 +102,20 @@ for vehicles in "${NUM_VEHICLES[@]}"; do
                         fi
                         sleep 5  
                         echo "Launching mission..."
-                        ros2 launch $LAUNCH_FILE \
-                            num_vehicles:="${vehicles}" \
-                            plan_type:="${plan}" \
-                            spatial_tol:="${spatial_tol}" \
-                            mission_radius:="${MISSION_RADIUS[1]}" \
-                            mission_height:="${MISSION_HEIGHT[1]}" &
-                        LAUNCH_PID=$!
+                        docker rm -f $MISSION_CONTAINER > /dev/null 2>&1 || true
+                        docker run -d --name $MISSION_CONTAINER --network host --ipc=host \
+                            --user "$(id -u):$(id -g)" -e HOME=/tmp "${GZ_ENV_ARGS[@]}" \
+                            -v "$(pwd)/results:/ros2_ws/results" \
+                            --entrypoint bash "$RIAI_IMAGE" \
+                            -c "source /ros2_ws/install/setup.bash && ros2 launch $LAUNCH_FILE \
+                                num_vehicles:=${vehicles} plan_type:=${plan} spatial_tol:=${spatial_tol} \
+                                mission_radius:=${MISSION_RADIUS[1]} mission_height:=${MISSION_HEIGHT[1]}" > /dev/null
                         sleep 2
                         elapsed=0
                         timeout_seconds=$((MAX_MINUTES * 60))
                         while [ $elapsed -lt $timeout_seconds ]; do
-                            if ! ros2 node list 2>/dev/null | grep -q "/mission_1"; then
+                            if ! docker exec --user "$(id -u):$(id -g)" -e HOME=/tmp $MISSION_CONTAINER \
+                                bash -c "source /ros2_ws/install/setup.bash && ros2 node list" 2>/dev/null | grep -q "/mission_1"; then
                                 echo "Mission node finished successfully!"
                                 success=true
                                 break
@@ -141,14 +127,7 @@ for vehicles in "${NUM_VEHICLES[@]}"; do
                             echo "TIMEOUT reached (${MAX_MINUTES} min). Killing processes..."
                         fi
                         echo "Killing mission processes..."
-                        pkill -9 -P $LAUNCH_PID 2>/dev/null || true
-                        kill -9 $LAUNCH_PID 2>/dev/null || true
-                        pkill -9 -f "px4_gz_positioning_node" 2>/dev/null || true
-                        pkill -9 -f "tracking_node" 2>/dev/null || true
-                        pkill -9 -f "mission_node" 2>/dev/null || true
-                        pkill -9 -f "aruco_detector_node" 2>/dev/null || true
-                        pkill -9 -f "fusion_node" 2>/dev/null || true
-                        wait $LAUNCH_PID 2>/dev/null || true
+                        docker rm -f $MISSION_CONTAINER > /dev/null 2>&1 || true
                         kill_simulator
                         wait $SIMULATOR_PID 2>/dev/null || true
                         echo "Waiting 5 seconds before next attempt..."

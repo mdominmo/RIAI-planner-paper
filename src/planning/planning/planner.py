@@ -59,7 +59,8 @@ class Planner():
             radius=mission_radius-2.0,
             n_drones=n_vehicles,
             n_points=200,
-            speed=self._avg_speed
+            speed=self._avg_speed,
+            n_turns=2
         )
 
         self.hungarian_planner = HungarianTasksPlanner()
@@ -166,8 +167,11 @@ class Planner():
                     costs[agent_idx][goal_idx] = new_cost
             
         agent_idx, goal_idx = self.hungarian_planner.plan(costs)
-        goal_poses_assigned = [goal_poses[goal_idx[i]][1] for i in range(len(agent_idx))]
-        start_positions = [s[1] for s in start_poses]
+        order = sorted(range(len(agent_idx)), key=lambda k: costs[agent_idx[k]][goal_idx[k]], reverse=True)
+        agent_idx = [int(agent_idx[k]) for k in order]
+        goal_idx = [int(goal_idx[k]) for k in order]
+        goal_poses_assigned = [goal_poses[g][1] for g in goal_idx]
+        start_positions = [start_poses[a][1] for a in agent_idx]
         
         _, _, trajectories = self.rtt_planner.plan_paths(
             start_positions, 

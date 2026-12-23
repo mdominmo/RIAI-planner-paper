@@ -627,7 +627,10 @@ def generate_loiter_formation(center: Pose, radius: float, n_drones=3, n_points=
         center.pose.position.z = 4.0
         
     trajectories = []
-    angles0 = np.linspace(0, 2 * math.pi, n_drones, endpoint=False)
+    if n_drones <= 2:
+        angles0 = [math.pi / 2 * i for i in range(n_drones)]
+    else:
+        angles0 = np.linspace(0, 2 * math.pi, n_drones, endpoint=False)
     theta_vec = np.linspace(0, 2 * math.pi * n_turns, n_points * n_turns, endpoint=False)
     d_theta = theta_vec[1] - theta_vec[0]
     ang_speed = speed / radius
