@@ -77,7 +77,7 @@ def densify_waypoints(poses, points_per_segment=5):
     return new_poses
 
 
-def bspline_trajectory(poses, n_points=200, smoothing=0.0, degree=3, periodic=False, speed=1.0):
+def bspline_trajectory(poses, n_points=200, smoothing=0.0, degree=3, periodic=False, speed=1.0, yaws=None):
     """
     Genera una trayectoria suavizada mediante B-spline.
     Devuelve una lista de diccionarios con Pose, yaw y vector de velocidad (vx,vy,vz),
@@ -99,6 +99,11 @@ def bspline_trajectory(poses, n_points=200, smoothing=0.0, degree=3, periodic=Fa
         
         tck, u = interpolate.splprep(pts, s=smoothing, k=degree, per=periodic)
         u_new = np.linspace(0, 1, n_points)
+        keep_yaw = yaws is not None and len(yaws) == len(poses) and not any(math.isnan(y) for y in yaws)
+        if keep_yaw:
+            xyz = np.array([[p.position.x, p.position.y, p.position.z] for p in poses])
+            s = np.concatenate(([0.0], np.cumsum(np.linalg.norm(np.diff(xyz, axis=0), axis=1))))
+            yaw_new = np.interp(u_new, s / s[-1], np.unwrap(yaws))
         out = interpolate.splev(u_new, tck)         
         dout = interpolate.splev(u_new, tck, der=1) 
 
@@ -108,7 +113,7 @@ def bspline_trajectory(poses, n_points=200, smoothing=0.0, degree=3, periodic=Fa
             x, y, z = out[0][i], out[1][i], out[2][i]
             dx, dy, dz = dout[0][i], dout[1][i], dout[2][i]
 
-            yaw = math.atan2(dy, dx)
+            yaw = math.atan2(math.sin(yaw_new[i]), math.cos(yaw_new[i])) if keep_yaw else math.atan2(dy, dx)
             norm = math.sqrt(dx**2 + dy**2 + dz**2)
             if norm > 1e-6:
                 vx, vy, vz = (dx / norm * speed,
@@ -627,7 +632,10 @@ def generate_loiter_formation(center: Pose, radius: float, n_drones=3, n_points=
         center.pose.position.z = 4.0
         
     trajectories = []
-    angles0 = np.linspace(0, 2 * math.pi, n_drones, endpoint=False)
+    if n_drones <= 2:
+        angles0 = [math.pi / 2 * i for i in range(n_drones)]
+    else:
+        angles0 = np.linspace(0, 2 * math.pi, n_drones, endpoint=False)
     theta_vec = np.linspace(0, 2 * math.pi * n_turns, n_points * n_turns, endpoint=False)
     d_theta = theta_vec[1] - theta_vec[0]
     ang_speed = speed / radius
